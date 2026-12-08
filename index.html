@@ -275,7 +275,7 @@ const IC = {
   cam: 'M4 8h3l2-3h6l2 3h3v12H4z' + ring(12, 13, 3.5),
   x: 'M6 6l12 12M18 6 6 18', bksp: 'M9 5h11v14H9l-6-7zM13 9.5l5 5M18 9.5l-5 5',
   pen: 'M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4',
-  check: 'm5 12 5 5 9-10', trash: 'M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3',
+  copy: 'M9 9h11v11H9zM5 15H4V4h11v1', check: 'm5 12 5 5 9-10', trash: 'M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3',
   search: ring(11, 11, 7) + 'M20 20l-3.5-3.5', img: 'M4 5h16v14H4zM4 15l4-4 4 4 3-3 5 5' + ring(15.5, 8.5, 1.5),
   send: 'M4 12 20 4l-6 16-3-7z', sheet: 'M4 4h16v16H4zM4 9h16M4 14h16M10 4v16',
   coffee: 'M4 9h13v5a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5zM17 10h1.5a2.5 2.5 0 0 1 0 5H17M8 3v3M12 3v3',
@@ -449,7 +449,7 @@ function amtHtml(t) {
 }
 function txRow(t) {
   const tn = catTint(t.category);
-  const parts = [t.note || t.counterparty || (CATS[t.category] && CATS[t.category][1] === 'inc' ? 'ລາຍຮັບ' : ''), t.time, t.source === 'slip' ? 'ສະລິບ' : ''].filter(Boolean);
+  const parts = [t.note || t.counterparty || (CATS[t.category] && CATS[t.category][1] === 'inc' ? 'ລາຍຮັບ' : ''), t.time, t.source === 'slip' ? 'ສະລິບ' : t.source === 'notif' ? 'ແຈ້ງເຕືອນ' : ''].filter(Boolean);
   return '<button class="tx" data-act="tx" data-id="' + esc(t.id) + '"><span class="ico" style="background:' + tn[0] + ';color:' + tn[1] + '">' + svg(IC[t.category] ? t.category : 'other', 20) + '</span>' +
     '<span class="col" style="flex:1;min-width:0;gap:2px"><span class="nm">' + esc(catName(t.category)) + '</span><span class="sub">' + esc(parts.join(' · ')) + '</span></span>' + amtHtml(t) + '</button>';
 }
@@ -1192,6 +1192,8 @@ function openSettings() {
     '<section class="hero r3d d1"><div class="shine"></div><div class="row"><span class="ico accent" style="width:44px;height:44px">' + svg('sheet', 22) + '</span><div class="col" style="gap:2px"><b>Google Sheets</b><span class="hmut xs">' + (S.demo ? 'ໂໝດທົດລອງ — ຍັງບໍ່ເຊື່ອມ' : 'ເຊື່ອມຕໍ່ແລ້ວ · ' + S.tx.length + ' ລາຍການ') + '</span></div></div>' +
     (S.sheetUrl ? '<a class="act" style="text-decoration:none;height:44px" href="' + esc(S.sheetUrl) + '" target="_blank" rel="noopener">ເປີດ Google Sheet</a>' : '') +
     '<span class="hmut xs">AI (Gemini): ' + (S.aiKey ? 'ພ້ອມໃຊ້' : 'ຍັງບໍ່ໄດ້ຕັ້ງ GEMINI_API_KEY') + '</span></section>' +
+    (API_ON ? '<section class="card r3d d2"><h2 class="h2">Apple Shortcuts (ບັນທຶກຈາກແຈ້ງເຕືອນ)</h2><span class="muted xs" style="line-height:1.6">ກ໋ອບປີ້ 2 ຢ່າງນີ້ໄປວາງໃນ Shortcut. ລະຫັດເຂົ້າໃຊ້ເປັນຂອງເຈົ້າ — ຢ່າສົ່ງໃຫ້ຄົນອື່ນ.</span>' +
+      '<div class="g2"><button class="act press" data-act="copyapi">' + svg('copy', 16) + 'ກ໋ອບປີ້ ລິ້ງ API</button><button class="act press" data-act="copytok">' + svg('copy', 16) + 'ກ໋ອບປີ້ ລະຫັດ</button></div></section>' : '') +
     glassCard() +
     '<section class="card r3d d2"><h2 class="h2">ອັດຕາແລກປ່ຽນ (ເປັນກີບ)</h2>' +
     ['THB', 'USD', 'CNY'].map((c) => '<label class="field"><b style="width:64px">1 ' + CUR[c].sym + ' ' + CUR[c].name + '</b><input type="number" inputmode="decimal" id="rate-' + c + '" value="' + esc(st['rate_' + c]) + '" min="0" step="any" aria-label="ອັດຕາ ' + CUR[c].name + '"><span class="muted">₭</span></label>').join('') + '</section>' +
@@ -1243,6 +1245,12 @@ document.addEventListener('click', (e) => {
   else if (a === 'slipsave') slipSave();
   else if (a === 'settings') openSettings();
   else if (a === 'closeset') closeOv('#ov-set');
+  else if (a === 'copyapi' || a === 'copytok') {
+    const v = a === 'copyapi' ? API_URL : getToken(), label = a === 'copyapi' ? 'ລິ້ງ API' : 'ລະຫັດ';
+    const done = () => toast('ກ໋ອບປີ້ ' + label + ' ແລ້ວ — ໄປວາງໃນ Shortcut');
+    const fallback = () => { const t = document.createElement('textarea'); t.value = v; t.setAttribute('readonly', ''); t.style.cssText = 'position:fixed;top:0;left:0;opacity:0'; document.body.appendChild(t); t.select(); t.setSelectionRange(0, v.length); try { document.execCommand('copy'); done(); } catch (e) { toast('ກ໋ອບປີ້ບໍ່ໄດ້'); } t.remove(); };
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(v).then(done, fallback); else fallback();
+  }
   else if (a === 'glass') { const g = GLASS_PRESETS[el.dataset.v]; if (g) { glassSet(g); const pct = Math.round((1 - g.a) * 100); const r = $('#gl-range'); if (r) r.value = pct; const v = $('#gl-val'); if (v) v.textContent = pct + '%'; document.querySelectorAll('[data-act="glass"]').forEach((b) => b.classList.toggle('on', b === el)); } }
   else if (a === 'saveset') saveSet();
   else if (a === 'filter') { S.filter = v; renderList(); }

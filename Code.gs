@@ -27,7 +27,7 @@ const INC_CATS = {
  * POST body (text/plain): {"token":"...","fn":"getInit","args":[...]}
  * Set APP_TOKEN in Project Settings › Script Properties.
  */
-const API_FUNCS = { getInit: getInit, addTx: addTx, addTxBatch: addTxBatch, deleteTx: deleteTx, updateTx: updateTx, saveSettings: saveSettings, saveRule: saveRule, readSlip: readSlip, aiReport: aiReport };
+const API_FUNCS = { getInit: getInit, addTx: addTx, addTxBatch: addTxBatch, deleteTx: deleteTx, updateTx: updateTx, saveSettings: saveSettings, saveRule: saveRule, readSlip: readSlip, aiReport: aiReport, notif: notif };
 
 function json_(o) {
   return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON);
@@ -41,12 +41,18 @@ function doPost(e) {
   try {
     const req = JSON.parse((e && e.postData && e.postData.contents) || '{}');
     const token = PropertiesService.getScriptProperties().getProperty('APP_TOKEN');
-    if (!token || req.token !== token) return json_({ ok: false, error: 'ລະຫັດເຂົ້າໃຊ້ບໍ່ຖືກຕ້ອງ' });
+    if (!token || req.token !== token) return json_({ ok: false, error: 'ລະຫັດເຂົ້າໃຊ້ບໍ່ຖືກຕ້ອງ', ask: '⚠️ ລະຫັດເຂົ້າໃຊ້ໃນ Shortcut ບໍ່ຖືກຕ້ອງ', msg: '⚠️ ລະຫັດເຂົ້າໃຊ້ໃນ Shortcut ບໍ່ຖືກຕ້ອງ', found: false });
     const fn = API_FUNCS[req.fn];
     if (!fn) return json_({ ok: false, error: 'Unknown function: ' + req.fn });
-    return json_({ ok: true, data: fn.apply(null, req.args || []) });
+    // Apple Shortcuts sends named fields: {"token","fn":"notif","text","save"}
+    const args = Array.isArray(req.args) ? req.args : (req.fn === 'notif' ? [req.text, req.save] : []);
+    const data = fn.apply(null, args);
+    const out = { ok: true, data: data };
+    if (req.fn === 'notif' && data) { out.ask = data.ask; out.msg = data.msg; out.found = data.found; }
+    return json_(out);
   } catch (err) {
-    return json_({ ok: false, error: String((err && err.message) || err) });
+    const msg = String((err && err.message) || err);
+    return json_({ ok: false, error: msg, ask: '⚠️ ' + msg, msg: '⚠️ ' + msg, found: false });
   }
 }
 
@@ -109,7 +115,7 @@ function cleanTx_(t, settings) {
   return {
     id: Utilities.getUuid(), date: date, time: time, type: type, category: category,
     amount: String(amount), currency: currency, rate: String(rate), amount_lak: String(Math.round(amount * rate)),
-    note: String(t.note || '').slice(0, 300), ref: String(t.ref || '').slice(0, 80), source: t.source === 'slip' ? 'slip' : 'manual',
+    note: String(t.note || '').slice(0, 300), ref: String(t.ref || '').slice(0, 80), source: t.source === 'slip' || t.source === 'notif' ? t.source : 'manual',
     counterparty: String(t.counterparty || '').slice(0, 120), created_at: new Date().toISOString()
   };
 }
@@ -245,6 +251,192 @@ function saveRule(rule) {
   if (idx >= 0) sh.getRange(idx + 2, 1, 1, 3).setValues([row]);
   else sh.appendRow(row);
   return readRows_(sh);
+}
+
+
+/* ---------- Apple Shortcuts: bank notification → transaction ----------
+ * notif(text, save)
+ *   text: the notification text (from a screenshot read by iOS, or an SMS)
+ *   save: false → only read it and return a question for the pop-up; true → save it
+ * The parser leans on what iOS reads reliably (digits, + / −, LAK/THB/USD/CNY, Latin letters),
+ * because iOS cannot read Lao script.
+ */
+const NOTIF_CUR = { LAK: 'LAK', KIP: 'LAK', THB: 'THB', BAHT: 'THB', USD: 'USD', CNY: 'CNY', RMB: 'CNY' };
+const NOTIF_SYM = { LAK: '₭', THB: '฿', USD: '$', CNY: '¥' };
+const NOTIF_NAME = { LAK: 'ກີບ', THB: 'ບາດ', USD: 'ໂດລາ', CNY: 'ຢວນ' };
+const NOTIF_WORDS = [
+  ['fuel', ['ນ້ຳມັນ', 'PETROL', 'FUEL', 'PTT', 'GAS STATION']], ['power', ['ໄຟຟ້າ', 'ELECTRICITE', 'ELECTRIC', 'EDL']],
+  ['water', ['ນ້ຳປະປາ', 'NAM PAPA', 'NAMPAPA', 'WATER']], ['garbage', ['ຂີ້ເຫຍື້ອ', 'GARBAGE', 'WASTE']],
+  ['internet', ['INTERNET', 'FIBER', 'FTTH', 'WIFI']], ['ai_sub', ['ANTHROPIC', 'CLAUDE', 'OPENAI', 'CHATGPT', 'GEMINI', 'MIDJOURNEY', 'PERPLEXITY', 'CURSOR']],
+  ['subs', ['NETFLIX', 'SPOTIFY', 'YOUTUBE', 'ICLOUD', 'APPLE.COM', 'CANVA', 'SUBSCRIPTION']], ['topup', ['TOPUP', 'TOP UP', 'TOP-UP', 'UNITEL', 'LAOTEL', 'ETL', 'BEST TELECOM']],
+  ['coffee', ['CAFE', 'COFFEE', 'AMAZON', 'ກາເຟ']], ['market', ['MARKET', 'MART', 'ຕະຫຼາດ']], ['shipping', ['EXPRESS', 'LOGISTIC', 'ANOUSITH', 'MIXAY', 'HAL ', 'DELIVERY']],
+  ['health', ['PHARMACY', 'CLINIC', 'HOSPITAL']], ['online', ['SHOPEE', 'LAZADA', 'TIKTOK', 'TAOBAO', 'ALIBABA', 'TEMU']],
+  ['salary', ['SALARY', 'PAYROLL', 'ເງິນເດືອນ']], ['interest', ['INTEREST', 'ດອກເບ້ຍ']]
+];
+const NOTIF_OUT_WORDS = /(ຊຳລະ|ຊໍາລະ|ຖອນ|ໂອນອອກ|ຈ່າຍ|ชำระ|ซำละ|ชำละ|ถอน|โอนออก|จ่าย|DEBIT|PAID|PAYMENT|WITHDRAW|TRANSFER OUT|PURCHASE)/i;
+const NOTIF_IN_WORDS = /(ຮັບເງິນ|ເງິນເຂົ້າ|ໂອນເຂົ້າ|ฮับเงิน|รับเงิน|เงินเข้า|โอนเข้า|CREDIT(?!\s*CARD)|RECEIVED|DEPOSIT|TRANSFER IN)/i;
+const NOTIF_BAL = /(BAL|BALANCE|AVAIL|ຍອດເຫຼືອ|ຍອດຄົງເຫຼືອ|ຄົງເຫຼືອ|คงเหลือ|ยอดเงิน|余额)\s*[:：]?\s*$/i;
+
+function notifNum_(s) {
+  const t = String(s).replace(/\s/g, '');
+  let m = t.match(/^(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?$/);          // 290,000.00
+  if (m) return parseFloat(m[1].replace(/,/g, '') + '.' + (m[2] || '0'));
+  m = t.match(/^(\d{1,3}(?:\.\d{3})+)(?:,(\d{1,2}))?$/);                   // 290.000,00
+  if (m) return parseFloat(m[1].replace(/\./g, '') + '.' + (m[2] || '0'));
+  return 0;
+}
+
+/* finds every "−290,000.00 LAK" / "LAK 290,000" in the text */
+function notifParse_(text, nowMs) {
+  const raw = String(text || '').replace(/\r/g, '').replace(/[‐‑‒–—−﹣－]/g, '-');
+  const lines = raw.split('\n').map(function (l) { return l.replace(/\s+/g, ' ').trim(); }).filter(String);
+  const all = lines.join('\n');
+  const tz = Session.getScriptTimeZone();
+  const NUM = '(\\d{1,3}(?:[,.]\\d{3})+(?:[.,]\\d{1,2})?|\\d+(?:[.,]\\d{1,2})?)';
+  const CODE = '(LAK|KIP|THB|BAHT|USD|CNY|RMB)';
+  const reAfter = new RegExp('([+-]?)\\s*' + NUM + '\\s*' + CODE + '\\b', 'gi');
+  const reBefore = new RegExp('\\b' + CODE + '\\s*([+-]?)\\s*' + NUM, 'gi');
+  const hits = [];
+  lines.forEach(function (l, li) {
+    let m;
+    reAfter.lastIndex = 0;
+    while ((m = reAfter.exec(l))) hits.push({ li: li, at: m.index, sign: m[1], amount: notifNum_(m[2]), cur: NOTIF_CUR[m[3].toUpperCase()], pre: l.slice(0, m.index) });
+    reBefore.lastIndex = 0;
+    while ((m = reBefore.exec(l))) {
+      const dupe = hits.some(function (h) { return h.li === li && Math.abs(h.at - m.index) < m[0].length + 2; });
+      if (!dupe) hits.push({ li: li, at: m.index, sign: m[2], amount: notifNum_(m[3]), cur: NOTIF_CUR[m[1].toUpperCase()], pre: l.slice(0, m.index) });
+    }
+  });
+  const FEE = /(ຄ່າທຳນຽມ|ຄ່າທໍານຽມ|ค่าธรรมเนียม|FEE|CHARGE)\s*[:：]?\s*$/i;
+  const sorted = hits.filter(function (h) { return h.amount > 0 && !NOTIF_BAL.test(h.pre) && !FEE.test(h.pre) && !(h.li > 0 && NOTIF_BAL.test(lines[h.li - 1]) && !h.pre.trim()); })
+    .sort(function (a, b) { return a.li - b.li || a.at - b.at; });
+  // one transaction per notification: a second, unsigned figure right under an amount is a fee or similar
+  const tx = [];
+  sorted.forEach(function (h) { const last = tx[tx.length - 1]; if (last && h.li - last.li <= 2 && !h.sign) return; tx.push(h); });
+  const items = [];
+  tx.forEach(function (h, i) {
+    const next = tx[i + 1] ? tx[i + 1].li : lines.length;
+    const prevEnd = i > 0 ? tx[i - 1].li + 1 : 0;
+    const before = lines.slice(Math.max(prevEnd, h.li - 3), h.li + 1).join('\n');
+    const after = lines.slice(h.li, Math.min(next, h.li + 6)).join('\n');
+    let type = '', why = '';
+    if (h.sign === '-') { type = 'exp'; why = 'ມີເຄື່ອງໝາຍ −'; }
+    else if (h.sign === '+') { type = 'inc'; why = 'ມີເຄື່ອງໝາຍ +'; }
+    else if (NOTIF_IN_WORDS.test(before)) { type = 'inc'; why = 'ຄຳວ່າ ຮັບເງິນ'; }
+    else if (NOTIF_OUT_WORDS.test(before)) { type = 'exp'; why = 'ຄຳວ່າ ຊຳລະ / ຈ່າຍ'; }
+    else { type = 'exp'; why = 'ບໍ່ພົບເຄື່ອງໝາຍ — ຖືວ່າເງິນອອກ'; }
+    // reference & who: "FQR26342XN3C0318*MANITH TH..."
+    let ref = '', who = '', note = '';
+    const dm = after.match(/\b([A-Z]{2,5}\d[A-Z0-9]{7,})\s*[*\/|]\s*([^\n]+)/) || after.match(/\b([A-Z]{2,5}\d[A-Z0-9]{7,})\b([^\n]*)/);
+    if (dm) {
+      ref = dm[1];
+      who = String(dm[2] || '').replace(/(\.\.\.|…)+\s*$/, '').replace(/^[\s*:|\/-]+|[\s*:|\/-]+$/g, '').trim();
+    }
+    if (!who) {
+      const tm = after.match(/(?:to|from|ໄປຫາ|ຈາກ|ถึง|จาก)\s*[:：]?\s*([A-Z][A-Z .'&-]{3,})/i);
+      if (tm) who = tm[1].trim();
+    }
+    if (who && /[^\x00-\x7F]/.test(who) && !/[A-Z]{3}/.test(who)) { note = who; who = ''; }
+    // when: a date/time in the text, or "11 นาทีที่แล้ว", or now
+    let when = null;
+    const ctx = lines.slice(Math.max(prevEnd, h.li - 3), Math.min(next, h.li + 6)).join('\n');
+    let dm2 = ctx.match(/(\d{1,2})[\/.-](\d{1,2})[\/.-](20\d{2})[ ,T]*(\d{1,2}):(\d{2})/) ;
+    if (dm2) when = new Date(+dm2[3], +dm2[2] - 1, +dm2[1], +dm2[4], +dm2[5]);
+    if (!when) { dm2 = ctx.match(/(20\d{2})[\/.-](\d{1,2})[\/.-](\d{1,2})[ ,T]*(\d{1,2}):(\d{2})/); if (dm2) when = new Date(+dm2[1], +dm2[2] - 1, +dm2[3], +dm2[4], +dm2[5]); }
+    if (!when) {
+      const rm = ctx.match(/(\d{1,3})\s*(นาที|ນາທີ|min|m\b)/i), hm = ctx.match(/(\d{1,2})\s*(ชั่วโมง|ชม|ຊົ່ວໂມງ|hour|hr|h\b)/i);
+      if (rm) when = new Date(nowMs - Number(rm[1]) * 60000);
+      else if (hm) when = new Date(nowMs - Number(hm[1]) * 3600000);
+    }
+    if (!when || isNaN(when.getTime()) || when.getTime() > nowMs + 3600000) when = new Date(nowMs);
+    items.push({
+      li: h.li, type: type, why: why, amount: h.amount, currency: h.cur, ref: ref, counterparty: who.slice(0, 120), note: note,
+      date: Utilities.formatDate(when, tz, 'yyyy-MM-dd'), time: Utilities.formatDate(when, tz, 'HH:mm'), whenMs: when.getTime()
+    });
+  });
+  // the same notification read twice (two screenshots, banner + centre) → keep one
+  const seen = {};
+  return items.filter(function (it) {
+    const k = it.ref ? 'r:' + it.ref : 'a:' + [it.type, it.amount, it.currency, it.counterparty].join('|');
+    if (seen[k]) return false; seen[k] = true; return true;
+  });
+}
+
+function notifCat_(it, rows, rules) {
+  const ids = it.type === 'inc' ? INC_CATS : EXP_CATS, fallback = it.type === 'inc' ? 'other_inc' : 'other';
+  const hay = (it.counterparty + ' ' + it.note + ' ' + it.ref).toUpperCase();
+  const who = it.counterparty.toUpperCase();
+  const rule = (rules || []).filter(function (r) { return r.match && hay.indexOf(String(r.match).toUpperCase()) >= 0 && (r.type === 'inc' ? 'inc' : 'exp') === it.type && ids[r.category]; })[0];
+  if (rule) return rule.category;
+  if (who) {
+    const cnt = {}; let best = '';
+    rows.forEach(function (r) {
+      const cat = catToId_(r.category);
+      if ((r.type === 'inc' ? 'inc' : 'exp') === it.type && String(r.counterparty || '').toUpperCase().trim() === who && cat !== fallback && ids[cat]) {
+        cnt[cat] = (cnt[cat] || 0) + 1; if (!best || cnt[cat] > cnt[best]) best = cat;
+      }
+    });
+    if (best) return best;
+  }
+  for (let i = 0; i < NOTIF_WORDS.length; i++) {
+    const w = NOTIF_WORDS[i];
+    if (ids[w[0]] && w[1].some(function (k) { return hay.indexOf(k.toUpperCase()) >= 0; })) return w[0];
+  }
+  return fallback;
+}
+
+function notifFmt_(n, cur) {
+  const dec = cur === 'LAK' ? 0 : 2;
+  const s = Number(n).toFixed(dec).split('.');
+  const out = s[0].replace(/\B(?=(\d{3})+(?!\d))/g, ',') + (dec && s[1] !== '00' ? '.' + s[1] : '');
+  return out + ' ' + NOTIF_NAME[cur];
+}
+
+function notif(text, save) {
+  save = save === true || save === 1 || /^(1|true|yes|save|ບັນທຶກ)$/i.test(String(save || '').trim());
+  const nowMs = Date.now();
+  const found = notifParse_(text, nowMs);
+  if (!found.length) {
+    return { found: false, count: 0, items: [], ask: 'ບໍ່ພົບລາຍການເງິນໃນໜ້າຈໍນີ້\n(ໃຫ້ເປີດແຈ້ງເຕືອນຂອງທະນາຄານໃຫ້ເຫັນຈຳນວນເງິນ ແລ້ວລອງໃໝ່)', msg: 'ບໍ່ໄດ້ບັນທຶກ: ບໍ່ພົບຈຳນວນເງິນ' };
+  }
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    const sh = txSheet_();
+    const rows = readRows_(sh);
+    const rules = readRows_(sheet_(SHEET_RULES, ['match', 'type', 'category']));
+    const refs = {};
+    rows.forEach(function (r) { if (r.ref) refs[String(r.ref).toUpperCase()] = true; });
+    const isDup = function (it) {
+      if (it.ref) return !!refs[it.ref.toUpperCase()];
+      return rows.some(function (r) {
+        if (r.source !== 'notif' || Number(r.amount) !== it.amount || r.currency !== it.currency || r.type !== it.type) return false;
+        const t = new Date(r.created_at).getTime();
+        return Math.abs(t - nowMs) < 20 * 60000;
+      });
+    };
+    const fresh = [], dups = [];
+    found.forEach(function (it) { it.category = notifCat_(it, rows, rules); (isDup(it) ? dups : fresh).push(it); });
+    const line = function (it) {
+      return (it.type === 'exp' ? '−' : '+') + notifFmt_(it.amount, it.currency) + ' · ' + catToLao_(it.category) +
+        (it.counterparty ? '\n   ' + it.counterparty : '') + '\n   ' + it.time + (it.ref ? ' · ' + it.ref : '');
+    };
+    if (!fresh.length) {
+      return { found: false, count: 0, items: [], dups: dups.length, ask: 'ລາຍການນີ້ບັນທຶກໄວ້ແລ້ວ ✓\n' + dups.map(line).join('\n'), msg: 'ບໍ່ໄດ້ບັນທຶກຊ້ຳ: ລາຍການນີ້ມີແລ້ວ' };
+    }
+    const nExp = fresh.filter(function (x) { return x.type === 'exp'; }).length, nInc = fresh.length - nExp;
+    const head = fresh.length === 1 ? (nExp ? 'ບັນທຶກລາຍຈ່າຍນີ້ບໍ່?' : 'ບັນທຶກລາຍຮັບນີ້ບໍ່?') : 'ບັນທຶກ ' + fresh.length + ' ລາຍການນີ້ບໍ່?';
+    const ask = head + '\n' + fresh.map(line).join('\n') + (dups.length ? '\n(ຂ້າມ ' + dups.length + ' ລາຍການທີ່ບັນທຶກແລ້ວ)' : '');
+    if (!save) return { found: true, count: fresh.length, items: fresh, dups: dups.length, ask: ask, msg: '' };
+    const settings = getSettings_();
+    const saved = fresh.map(function (it) {
+      return cleanTx_({ type: it.type, category: it.category, amount: it.amount, currency: it.currency, date: it.date, time: it.time, note: it.note, ref: it.ref, counterparty: it.counterparty, source: 'notif' }, settings);
+    });
+    sh.getRange(sh.getLastRow() + 1, 1, saved.length, TX_HEAD.length).setValues(saved.map(toRow_));
+    const msg = '✓ ບັນທຶກແລ້ວ ' + (saved.length > 1 ? saved.length + ' ລາຍການ: ' : '') +
+      fresh.map(function (it) { return (it.type === 'exp' ? '−' : '+') + notifFmt_(it.amount, it.currency) + ' · ' + catToLao_(it.category); }).join(', ');
+    return { found: true, count: saved.length, saved: saved, dups: dups.length, ask: ask, msg: msg };
+  } finally { lock.releaseLock(); }
 }
 
 /* ---------- Gemini ---------- */
