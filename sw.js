@@ -1,4 +1,4 @@
-const CACHE = 'mt-v9';
+const CACHE = 'mt-v10';
 const CDN = 'mt-cdn-v1';   // on-device slip reader (OCR engine + language data) — kept across app updates
 const SHELL = ['./', './index.html', './config.js', './manifest.webmanifest', './icon-192.png', './icon-512.png'];
 self.addEventListener('install', (e) => { e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting())); });
